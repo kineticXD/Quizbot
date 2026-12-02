@@ -913,8 +913,12 @@
       container.textContent = text;
       return;
     }
-    container.innerHTML = html;
-    sanitizeNode(container);
+    var parsedDoc = new DOMParser().parseFromString(html, "text/html");
+    sanitizeNode(parsedDoc.body);
+    container.textContent = "";
+    while (parsedDoc.body.firstChild) {
+      container.appendChild(parsedDoc.body.firstChild);
+    }
     wrapTablesForScroll(container);
     restoreMath(container, extracted.store);
   }
@@ -2213,6 +2217,22 @@
   boot();
 
 })();
+
+  /* ============ Keyboard shortcuts (1-4 options, Left/Right nav, Enter) ============ */
+  document.addEventListener("keydown", function (ev) {
+    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
+    if (ev.key >= "1" && ev.key <= "9") {
+      var idx = parseInt(ev.key, 10) - 1;
+      var opts = document.querySelectorAll(".opt-btn");
+      if (opts[idx] && !opts[idx].disabled) opts[idx].click();
+    } else if (ev.key === "ArrowRight") {
+      var nextBtn = document.querySelector("[data-nav='next']");
+      if (nextBtn && !nextBtn.disabled) nextBtn.click();
+    } else if (ev.key === "ArrowLeft") {
+      var prevBtn = document.querySelector("[data-nav='prev']");
+      if (prevBtn && !prevBtn.disabled) prevBtn.click();
+    }
+  });
 </script>
 </body>
 </html>

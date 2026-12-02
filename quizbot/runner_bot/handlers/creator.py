@@ -1572,7 +1572,7 @@ async def payment_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         info = calc_price(key, qty)
         token = uuid.uuid4().hex[:24]
         bot = await context.bot.get_me()
-        link = await create_payment_link(int(round(info["price"] / 100)), token, bot.username or "")
+        link = await create_payment_link(info["price"], token, bot.username or "")
         if not link or not link.get("short_url"):
             await query.message.edit_text("Could not create a payment link. Please try again later.")
             await query.answer()

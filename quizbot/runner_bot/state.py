@@ -71,17 +71,20 @@ session_mgr = SessionManager()
 
 
 class RateLimiter:
-    """Simple sliding-window rate limiter, one bucket per user."""
+    """Bounded sliding-window rate limiter, one bucket per user."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_tracked_users: int = 10_000) -> None:
         self.buckets: dict[int, deque] = defaultdict(
             lambda: deque(maxlen=config.RATE_LIMIT_MAX_REQUESTS)
         )
+        self._max_tracked_users = max_tracked_users
 
     async def check(self, user_id: int) -> bool:
         # Preserve owner/admin immunity from the earlier rate-limit patch.
         if user_id == config.OWNER_ID or user_id in config.ADMIN_IDS:
             return True
+        if len(self.buckets) > self._max_tracked_users:
+            self.cleanup()
         now = time.time()
         bucket = self.buckets[user_id]
         while bucket and bucket[0] < now - config.RATE_LIMIT_WINDOW:
@@ -135,10 +138,17 @@ class TaskTracker:
         return len(self._tasks)
 
     def cancel_all_for_chat(self, chat_id: int) -> None:
-        prefix = f"quiz_{chat_id}_"
+        prefixes = (f"quiz_{chat_id}_", f"poll_{chat_id}_", f"pollquiz_{chat_id}_")
         for task_id, task in list(self._tasks.items()):
-            if prefix in task_id and not task.done():
+            if any(p in task_id for p in prefixes) and not task.done():
                 task.cancel()
+
+    async def cancel_all(self, timeout: float = 5.0) -> None:
+        pending = [t for t in self._tasks.values() if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending, timeout=timeout)
 
 
 tasks = TaskTracker()

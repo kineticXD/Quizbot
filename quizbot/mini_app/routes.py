@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import logging
+import time
+from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Optional
 
@@ -17,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from quizbot.database import QuizRepository, UserRepository, get_db
+from quizbot.database import PaymentRepository, QuizRepository, UserRepository, WebhookEventRepository, get_db
 from quizbot.shared import config
 
 from . import player_service
@@ -27,6 +29,19 @@ from .telegram_auth import verify_init_data
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
+
+_api_buckets: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _check_api_rate_limit(key: str) -> None:
+    limit = getattr(config, "MINI_APP_RATE_LIMIT_PER_MIN", 120) or 120
+    now = time.time()
+    bucket = _api_buckets[key]
+    while bucket and bucket[0] < now - 60.0:
+        bucket.popleft()
+    if len(bucket) >= limit:
+        raise HTTPException(status_code=429, detail="rate_limit_exceeded")
+    bucket.append(now)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
@@ -88,6 +103,7 @@ async def _authenticate(x_telegram_init_data: Optional[str]) -> tuple[int, str]:
             name = user.first_name or user.username or str(user.id)
             if user.last_name:
                 name = f"{name} {user.last_name}"
+            _check_api_rate_limit(f'u:{user.id}')
             return user.id, name
 
     raise HTTPException(status_code=401)
@@ -199,6 +215,7 @@ async def create_session(
     bot_token = _require_bot_token()
     key = derive_session_key(bot_token, user_id, session_state["attempt_id"])
 
+    await player_service.persist_session(session_state["attempt_id"])
     return {
         **session_state,
         "session_key": base64.b64encode(key).decode("ascii"),
@@ -214,7 +231,7 @@ async def get_question(
     """Fetch one question, answer stripped, encrypted with the session's key."""
     user_id, _ = await _authenticate(x_telegram_init_data)
 
-    session = player_service.get_session(attempt_id)
+    session = await player_service.get_session_async(attempt_id)
     if session is None or session["user_id"] != user_id:
         raise HTTPException(status_code=404)
 
@@ -238,7 +255,7 @@ async def post_answer(
     until the final review screen)."""
     user_id, _ = await _authenticate(x_telegram_init_data)
 
-    session = player_service.get_session(body.attempt_id)
+    session = await player_service.get_session_async(body.attempt_id)
     if session is None or session["user_id"] != user_id:
         raise HTTPException(status_code=404)
 
@@ -248,6 +265,7 @@ async def post_answer(
 
     bot_token = _require_bot_token()
     key = derive_session_key(bot_token, user_id, body.attempt_id)
+    await player_service.persist_session(body.attempt_id)
     if session.get("mode") == "exam":
         return encrypt_json({"recorded": True}, key)
     return encrypt_json(result, key)
@@ -261,7 +279,7 @@ async def post_complete(
     """Finalize the attempt and return final results (+ full review in exam mode)."""
     user_id, _ = await _authenticate(x_telegram_init_data)
 
-    session = player_service.get_session(body.attempt_id)
+    session = await player_service.get_session_async(body.attempt_id)
     if session is None or session["user_id"] != user_id:
         raise HTTPException(status_code=404)
 
@@ -313,8 +331,46 @@ def create_app() -> FastAPI:
 
     app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
 
+    @router.post("/webhooks/razorpay")
+    async def razorpay_webhook(
+        request: Request,
+        x_razorpay_signature: Optional[str] = Header(default=None, alias="X-Razorpay-Signature"),
+    ) -> dict:
+        from quizbot.creator_bot.payments_util import verify_razorpay_webhook_signature
+
+        raw_body = await request.body()
+        if not x_razorpay_signature or not verify_razorpay_webhook_signature(raw_body, x_razorpay_signature):
+            raise HTTPException(status_code=401, detail="invalid_signature")
+
+        payload = await request.json()
+        event_id = str(payload.get("event_id") or payload.get("payload", {}).get("payment_link", {}).get("entity", {}).get("id") or "")
+        if event_id:
+            is_new = await WebhookEventRepository(get_db()).record_once(event_id, "razorpay", payload)
+            if not is_new:
+                return {"ok": True, "duplicate": True}
+
+        event_type = payload.get("event", "")
+        if event_type == "payment_link.paid":
+            entity = payload.get("payload", {}).get("payment_link", {}).get("entity", {})
+            ref_token = entity.get("reference_id")
+            if ref_token:
+                pay_repo = PaymentRepository(get_db())
+                record = await pay_repo.get_by_token(ref_token) if hasattr(pay_repo, "get_by_token") else None
+                if record and record.get("user_id") and record.get("days"):
+                    await UserRepository(get_db()).grant_premium(int(record["user_id"]), int(record["days"]))
+        return {"ok": True}
+
     @app.get("/healthz")
     async def healthz() -> dict:
         return {"ok": True}
+
+    @app.get("/readyz")
+    async def readyz() -> JSONResponse:
+        try:
+            await get_db().db.command("ping")
+            return JSONResponse({"ok": True, "db": "connected"})
+        except Exception as exc:
+            logger.warning("Readiness check failed: %s", exc)
+            return JSONResponse({"ok": False, "db": "unavailable"}, status_code=503)
 
     return app

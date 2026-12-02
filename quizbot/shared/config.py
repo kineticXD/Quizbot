@@ -100,7 +100,9 @@ FREE_BOT: bool = _env_bool("FREE_BOT", False)
 # ---------------------------------------------------------------------------
 RAZORPAY_KEY_ID: str | None = _env("RAZORPAY_KEY_ID")
 RAZORPAY_KEY_SECRET: str | None = _env("RAZORPAY_KEY_SECRET")
+RAZORPAY_WEBHOOK_SECRET: str | None = _env("RAZORPAY_WEBHOOK_SECRET")
 
+# Plan amounts are stored in minor units (paise: 9900 == INR 99.00).
 PLANS: dict[str, dict] = {
     "1_month": {"days": 30, "amount": _env_int("PLAN_1_MONTH_AMOUNT", 9900), "label": "1 Month"},
     "3_month": {"days": 90, "amount": _env_int("PLAN_3_MONTH_AMOUNT", 24900), "label": "3 Months"},
@@ -131,6 +133,17 @@ MINI_APP_PORT: int = _env_int("PORT") or _env_int("MINI_APP_PORT", 8080)
 # Optional: gate the Mini App itself behind premium, independent of
 # individual quiz pricing. Off by default.
 MINI_APP_REQUIRE_PREMIUM: bool = _env_bool("MINI_APP_REQUIRE_PREMIUM", False)
+MINI_APP_RATE_LIMIT_PER_MIN: int = _env_int("MINI_APP_RATE_LIMIT_PER_MIN", 120)
+
+# ---------------------------------------------------------------------------
+# Security, Webhook, Redis & Observability
+# ---------------------------------------------------------------------------
+ENCRYPTION_KEY: str | None = _env("ENCRYPTION_KEY")
+WEBHOOK_URL: str | None = _env("WEBHOOK_URL")
+WEBHOOK_SECRET: str | None = _env("WEBHOOK_SECRET")
+WEBHOOK_PATH: str = _env("WEBHOOK_PATH", "/telegram/webhook")
+REDIS_URL: str | None = _env("REDIS_URL")
+LOG_FORMAT: str = _env("LOG_FORMAT", "text")
 
 # ---------------------------------------------------------------------------
 # AI providers (fallback/default keys are opt-in via env; empty by default)

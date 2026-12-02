@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 from quizbot.database import (
     AttemptRepository,
     LeaderboardRepository,
+    MiniAppSessionRepository,
     MistakeRepository,
     QuestionStatsRepository,
     QuizRepository,
@@ -158,6 +159,51 @@ async def start_session(
     }
 
 
+def _serialize_session(session: dict) -> dict:
+    return {
+        **session,
+        "per_question": {str(k): v for k, v in session.get("per_question", {}).items()},
+        "sent_at": {str(k): v for k, v in session.get("sent_at", {}).items()},
+        "answers": {str(k): v for k, v in session.get("answers", {}).items()},
+    }
+
+
+def _deserialize_session(raw: dict) -> dict:
+    return {
+        **raw,
+        "per_question": {int(k): v for k, v in raw.get("per_question", {}).items()},
+        "sent_at": {int(k): v for k, v in raw.get("sent_at", {}).items()},
+        "answers": {int(k): v for k, v in raw.get("answers", {}).items()},
+    }
+
+
+async def persist_session(attempt_id: str) -> None:
+    session = _sessions.get(attempt_id)
+    if session is None:
+        return
+    try:
+        await MiniAppSessionRepository(get_db()).save(
+            attempt_id, _serialize_session(session)
+        )
+    except Exception:
+        pass
+
+
+async def get_session_async(attempt_id: str) -> Optional[dict]:
+    session = _sessions.get(attempt_id)
+    if session is not None:
+        return session
+    try:
+        raw = await MiniAppSessionRepository(get_db()).get(attempt_id)
+        if raw:
+            session = _deserialize_session(raw)
+            _sessions[attempt_id] = session
+            return session
+    except Exception:
+        pass
+    return None
+
+
 def get_session(attempt_id: str) -> Optional[dict]:
     return _sessions.get(attempt_id)
 
@@ -193,7 +239,18 @@ def submit_answer(session: dict, position: int, selected: list[int]) -> Optional
         return None
     q_idx = order[position]
     if q_idx in session["answers"]:
-        return None  # already answered -- ignore silently, don't rescoring
+        existing = session["answers"][q_idx]
+        if list(existing.get("selected", [])) == list(selected):
+            q_obj = session["quiz"]["questions"][q_idx]
+            pq_obj = session["per_question"][q_idx]
+            return {
+                "correct": existing["correct"],
+                "correct_options": pq_obj["correct_ids"],
+                "explanation": q_obj.get("explanation"),
+                "score_delta": round(existing["score_delta"], 4),
+                "idempotent": True,
+            }
+        return None  # already answered with different selection
 
     quiz = session["quiz"]
     q = quiz["questions"][q_idx]
@@ -239,6 +296,10 @@ async def complete_session(attempt_id: str) -> Optional[dict]:
     update question_wrong_stats and user_mistakes, and clear the in-memory
     session. Returns a results summary safe to encrypt and return."""
     session = _sessions.pop(attempt_id, None)
+    try:
+        await MiniAppSessionRepository(get_db()).delete(attempt_id)
+    except Exception:
+        pass
     if session is None:
         return None
 

@@ -279,65 +279,105 @@ async def ai_generate(user_id: int, prompt: str, max_tokens: int = 4096) -> str:
     return result
 
 
+def _repair_json_array(clean: str, arr_start: int) -> list[Any]:
+    """Decode a JSON array, tolerating trailing commas or truncated tail items."""
+    candidate = re.sub(r",\s*([}\]])", r"\1", clean[arr_start:])
+    try:
+        data, _ = json.JSONDecoder().raw_decode(candidate, 0)
+        if isinstance(data, list):
+            return data
+    except (json.JSONDecodeError, ValueError, TypeError):
+        pass
+
+    # Recover individual JSON objects from a truncated array
+    items: list[Any] = []
+    decoder = json.JSONDecoder()
+    pos = 1  # skip '['
+    n = len(candidate)
+    while pos < n:
+        while pos < n and candidate[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= n or candidate[pos] == "]":
+            break
+        if candidate[pos] != "{":
+            pos += 1
+            continue
+        try:
+            obj, end = decoder.raw_decode(candidate, pos)
+            items.append(obj)
+            pos = end
+        except (json.JSONDecodeError, ValueError):
+            break
+    return items
+
+
 def parse_ai_questions(raw: str) -> list[dict]:
     """Parse the JSON array an AI provider returned into question dicts.
-    Tolerates extra text before/after the JSON and malformed items; falls
-    back to a legacy `✅`-marked text format if no valid JSON is found.
+    Tolerates extra text before/after the JSON, trailing commas, truncated
+    arrays, string/int `c` indices, and falls back to `✅`-marked text.
     """
     questions: list[dict] = []
+    seen_questions: set[str] = set()
 
-    clean = re.sub(r"```(?:json)?\s*", "", raw).strip()
+    clean = re.sub(r"```(?:json)?\s*", "", raw or "").replace("```", "").strip()
     arr_start = clean.find("[")
     if arr_start != -1:
-        try:
-            data, _ = json.JSONDecoder().raw_decode(clean, arr_start)
-            if isinstance(data, list):
-                for obj in data:
-                    if not isinstance(obj, dict):
-                        continue
-                    q = str(obj.get("q", "")).strip()[:280]
-                    o = obj.get("o", [])
-                    c = obj.get("c", [])
-                    e = obj.get("e") or None
-                    if not q or not isinstance(o, list) or not (MIN_POLL_OPTIONS <= len(o) <= MAX_POLL_OPTIONS):
-                        continue
-                    if not isinstance(c, list) or not c:
-                        continue
-                    # Preserve the original option indexes when dropping empty
-                    # option strings, otherwise the AI's correct indexes shift.
-                    opts = []
-                    old_to_new = {}
-                    for old_index, value in enumerate(o):
-                        option_text = str(value).strip()[:95]
-                        if not option_text:
-                            continue
-                        old_to_new[old_index] = len(opts)
-                        opts.append(option_text)
-                    if not (MIN_POLL_OPTIONS <= len(opts) <= MAX_POLL_OPTIONS):
-                        continue
-                    valid_c = sorted({
-                        old_to_new[int(i)] for i in c
-                        if isinstance(i, (int, float))
-                        and int(i) in old_to_new
-                        and float(i).is_integer()
-                    })
-                    if not valid_c:
-                        continue
-                    coid = valid_c[0] if len(valid_c) == 1 else valid_c
-                    if e:
-                        e = str(e).strip()[:200]
-                    questions.append({
-                        "question": q, "options": opts,
-                        "correct_option_id": coid, "explanation": e,
-                        "file_id": None, "reply_text": None,
-                    })
-                if questions:
-                    return questions
-        except (json.JSONDecodeError, ValueError, TypeError):
-            pass
+        data = _repair_json_array(clean, arr_start)
+        for obj in data:
+            if not isinstance(obj, dict):
+                continue
+            q = str(obj.get("q", "")).strip()[:280]
+            o = obj.get("o", [])
+            c_raw = obj.get("c", [])
+            if isinstance(c_raw, (int, str)) and not isinstance(c_raw, bool):
+                c_raw = [c_raw]
+            e = obj.get("e") or None
+            if not q or not isinstance(o, list) or not (MIN_POLL_OPTIONS <= len(o) <= MAX_POLL_OPTIONS):
+                continue
+            if not isinstance(c_raw, list) or not c_raw:
+                continue
+            opts = []
+            old_to_new = {}
+            for old_index, value in enumerate(o):
+                option_text = str(value).strip()[:95]
+                if not option_text:
+                    continue
+                old_to_new[old_index] = len(opts)
+                opts.append(option_text)
+            if not (MIN_POLL_OPTIONS <= len(opts) <= MAX_POLL_OPTIONS):
+                continue
+            valid_c_set: set[int] = set()
+            for item in c_raw:
+                if isinstance(item, bool):
+                    continue
+                try:
+                    idx_val = int(item) if isinstance(item, str) and item.strip().isdigit() else (
+                        int(item) if isinstance(item, (int, float)) and float(item).is_integer() else None
+                    )
+                except (ValueError, TypeError):
+                    idx_val = None
+                if idx_val is not None and idx_val in old_to_new:
+                    valid_c_set.add(old_to_new[idx_val])
+            valid_c = sorted(valid_c_set)
+            if not valid_c:
+                continue
+            norm_q = re.sub(r"\s+", " ", q.lower())
+            if norm_q in seen_questions:
+                continue
+            seen_questions.add(norm_q)
+            coid = valid_c[0] if len(valid_c) == 1 else valid_c
+            if e:
+                e = str(e).strip()[:200]
+            questions.append({
+                "question": q, "options": opts,
+                "correct_option_id": coid, "explanation": e,
+                "file_id": None, "reply_text": None,
+            })
+        if questions:
+            return questions
 
     # Legacy fallback parser: "✅"-marked plain-text blocks.
-    blocks = re.split(r"\n{2,}", raw.strip())
+    blocks = re.split(r"\n{2,}", (raw or "").strip())
     for blk in blocks:
         blk = blk.strip()
         if not blk:
@@ -345,14 +385,14 @@ def parse_ai_questions(raw: str) -> list[dict]:
         lines = [ln.strip() for ln in blk.split("\n") if ln.strip()]
         if len(lines) < 3:
             continue
-        question = lines[0]
+        question = lines[0][:280]
         options, correct_ids, explanation = [], [], None
         for ln in lines[1:]:
             if ln.startswith("Ex:"):
                 explanation = ln[3:].strip()[:200]
                 continue
             is_correct = "✅" in ln
-            opt = re.sub(r"^[A-La-l][).:]\s*", "", ln.replace("✅", "").strip(), flags=re.IGNORECASE)
+            opt = re.sub(r"^[A-La-l][).:]\s*", "", ln.replace("✅", "").strip(), flags=re.IGNORECASE)[:95]
             if is_correct:
                 correct_ids.append(len(options))
             if opt:
@@ -367,6 +407,22 @@ def parse_ai_questions(raw: str) -> list[dict]:
         })
     return questions
 
+
+def build_explanation_prompt(questions: list[dict], max_items: int = 10) -> str:
+    """Build a compact prompt to generate concise <=180ch explanations for MCQs."""
+    items = []
+    for idx, q in enumerate(questions[:max_items]):
+        items.append({
+            "i": idx,
+            "q": q.get("question", "")[:200],
+            "o": q.get("options", [])[:6],
+            "c": q.get("correct_option_id", 0),
+        })
+    return (
+        "[TASK]Write a crisp <=180-char factual explanation for each MCQ below.\n"
+        '[RULES]Return JSON array only: [{"i":0,"e":"..."}]. No markdown.\n'
+        f"[INPUT]{json.dumps(items, ensure_ascii=False)}\n[OUTPUT]"
+    )
 
 async def generate_in_chunks(
     user_id: int, topic: str, total: int, lang: str, diff: str, exam: str,

@@ -97,6 +97,13 @@ class Database:
         await db.scheduled_quizzes.create_index("run_at")
         await db.scheduled_quizzes.create_index("chat_id")
 
+        await db.mini_app_sessions.create_index("attempt_id", unique=True)
+        await db.mini_app_sessions.create_index("expires_at", expireAfterSeconds=0)
+        await db.webhook_events.create_index("event_id", unique=True)
+        await db.user_bookmarks.create_index(
+            [("user_id", 1), ("qid", 1), ("q_index", 1)], unique=True
+        )
+
     async def close(self) -> None:
         if self._client is not None:
             await self._client.close()

@@ -24,27 +24,43 @@ from .state import tasks
 logger = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
+_lifecycle_started = False
 
 
 async def post_init(application: Application) -> None:
     """Runs once after Application.initialize() -- starts the scheduler and
-    the background watchdog task."""
+    the background watchdog task idempotently."""
+    global _lifecycle_started
+    if _lifecycle_started:
+        return
+    _lifecycle_started = True
     schedule_manager = init_schedule_manager(scheduler, application)
-    scheduler.start()
+    if not scheduler.running:
+        scheduler.start()
     await schedule_manager.restore()
     tasks.spawn(watchdog_loop(), name="watchdog")
     logger.info("Unified Bot API post_init complete (scheduler + watchdog started).")
 
 
 async def post_shutdown(application: Application) -> None:
-    """Tear down resources started by post_init in the manual PTB lifecycle."""
+    """Tear down resources started by post_init idempotently."""
+    global _lifecycle_started
+    if not _lifecycle_started:
+        return
+    _lifecycle_started = False
     if scheduler.running:
         scheduler.shutdown(wait=False)
+    await tasks.cancel_all(timeout=5.0)
     logger.info("Unified Bot API post_shutdown complete.")
 
 
 def build_application() -> Application:
-    """Construct the PTB Application with every handler registered."""
+    """Construct the PTB Application with every handler registered.
+
+    Note: ``post_init`` and ``post_shutdown`` are driven explicitly by
+    ``run_runner_bot()`` so they never execute twice when using the manual
+    PTB lifecycle.
+    """
     application = (
         Application.builder()
         .token(config.RUNNER_BOT_TOKEN)
@@ -53,8 +69,6 @@ def build_application() -> Application:
         .read_timeout(30)
         .write_timeout(30)
         .pool_timeout(30)
-        .post_init(post_init)
-        .post_shutdown(post_shutdown)
         .build()
     )
     handlers.register(application)
@@ -62,25 +76,28 @@ def build_application() -> Application:
 
 
 async def run_runner_bot() -> None:
-    """Run the unified Bot API application.
-
-    Creator and quiz-player handlers are registered on this single PTB
-    application, so no separate MTProto authorization or polling process is
-    needed. The manual lifecycle invokes PTB startup/shutdown hooks explicitly.
-    """
+    """Run the unified Bot API application (polling or webhook mode)."""
     application = build_application()
     await application.initialize()
     try:
         await application.start()
         await post_init(application)
-        await application.updater.start_polling(
-            allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=False,
-        )
-        logger.info("Unified Bot API polling started.")
 
-        # Block until run.py cancels this task on SIGINT/SIGTERM or a sibling
-        # adapter exits unexpectedly.
+        if config.WEBHOOK_URL:
+            webhook_url = config.WEBHOOK_URL.rstrip("/") + config.WEBHOOK_PATH
+            await application.bot.set_webhook(
+                url=webhook_url,
+                allowed_updates=Update.ALL_TYPES,
+                secret_token=config.WEBHOOK_SECRET or None,
+            )
+            logger.info("Unified Bot API webhook registered at %s", webhook_url)
+        else:
+            await application.updater.start_polling(
+                allowed_updates=Update.ALL_TYPES,
+                drop_pending_updates=False,
+            )
+            logger.info("Unified Bot API polling started.")
+
         await asyncio.Future()
     finally:
         logger.info("Unified Bot API adapter shutting down...")

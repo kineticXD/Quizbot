@@ -200,3 +200,37 @@ def process_uploaded_file(
     except Exception as exc:
         logger.exception("process_uploaded_file failed for %s", filename)
         return None, f"⚠️ Error processing file: {exc}"
+
+
+def export_quiz_markdown(quiz_name: str, questions: list[dict]) -> str:
+    """Export a quiz's questions to clean, human-readable Markdown."""
+    lines = [f"# {quiz_name}", ""]
+    for idx, q in enumerate(questions, start=1):
+        lines.append(f"## Q{idx}. {q.get('question', '').strip()}")
+        coid = q.get("correct_option_id", 0)
+        correct_set = set(coid) if isinstance(coid, list) else {coid}
+        for opt_idx, opt in enumerate(q.get("options", [])):
+            mark = "✅" if opt_idx in correct_set else "  "
+            label = chr(65 + opt_idx) if opt_idx < 26 else str(opt_idx + 1)
+            lines.append(f"- {mark} {label}) {opt}")
+        if q.get("explanation"):
+            lines.append(f"  > Explanation: {q['explanation']}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def export_quiz_anki_tsv(questions: list[dict]) -> str:
+    """Export a quiz as tab-separated Anki flashcards (Front<TAB>Back)."""
+    rows: list[str] = []
+    for q in questions:
+        q_text = str(q.get("question", "")).replace("\t", " ").replace("\n", "<br>")
+        opts = q.get("options", [])
+        coid = q.get("correct_option_id", 0)
+        correct_set = set(coid) if isinstance(coid, list) else {coid}
+        ans_parts = [str(opts[i]) for i in sorted(correct_set) if 0 <= i < len(opts)]
+        back = ", ".join(ans_parts)
+        if q.get("explanation"):
+            back += f"<br><br><i>{q['explanation']}</i>"
+        back = back.replace("\t", " ").replace("\n", "<br>")
+        rows.append(f"{q_text}\t{back}")
+    return "\n".join(rows)

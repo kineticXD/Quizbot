@@ -12,6 +12,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from quizbot.shared.crypto_keys import decrypt_secret, encrypt_secret
+
 from .db import Database
 
 
@@ -391,6 +393,8 @@ def _clean_key(doc: Optional[dict]) -> Optional[dict]:
     oid = doc.pop("_id", None)
     if oid is not None:
         doc["id"] = str(oid)
+    if doc.get("api_key"):
+        doc["api_key"] = decrypt_secret(doc["api_key"])
     return doc
 
 
@@ -413,7 +417,7 @@ class AIKeyRepository:
         doc = {
             "user_id": user_id,
             "provider": provider,
-            "api_key": api_key,
+            "api_key": encrypt_secret(api_key),
             "label": label,
             "last_used_at": None,
             "fail_count": 0,
@@ -1165,3 +1169,57 @@ class ScheduledQuizRepository:
     async def delete(self, schedule_id: str) -> bool:
         result = await self.col.delete_one({"schedule_id": str(schedule_id)})
         return bool(result.deleted_count)
+
+
+class MiniAppSessionRepository:
+    """MongoDB L2 persistence for active Mini App quiz sessions."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self.col = db.collection("mini_app_sessions")
+
+    async def save(self, attempt_id: str, payload: dict, ttl_seconds: int = 7200) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        doc = {
+            "attempt_id": attempt_id,
+            "payload": payload,
+            "expires_at": expires_at,
+            "updated_at": _now_iso(),
+        }
+        await self.col.update_one(
+            {"attempt_id": attempt_id}, {"$set": doc}, upsert=True
+        )
+
+    async def get(self, attempt_id: str) -> Optional[dict]:
+        doc = await self.col.find_one({"attempt_id": attempt_id})
+        return doc.get("payload") if doc else None
+
+    async def delete(self, attempt_id: str) -> None:
+        await self.col.delete_one({"attempt_id": attempt_id})
+
+
+class WebhookEventRepository:
+    """Idempotency store for incoming payment webhooks."""
+
+    def __init__(self, db: Database):
+        self.db = db
+        self.col = db.collection("webhook_events")
+
+    async def record_once(self, event_id: str, source: str, payload: dict) -> bool:
+        """Return True if this event_id is new and recorded, False if duplicate."""
+        from pymongo.errors import DuplicateKeyError
+
+        try:
+            await self.col.insert_one(
+                {
+                    "event_id": event_id,
+                    "source": source,
+                    "payload": payload,
+                    "created_at": _now_iso(),
+                }
+            )
+            return True
+        except DuplicateKeyError:
+            return False
