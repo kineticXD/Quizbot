@@ -1,42 +1,32 @@
-"""Small optional health endpoint for hosts that require an HTTP service.
-
-When the Mini App is enabled, its FastAPI server owns the host-provided PORT
-and acts as the health endpoint too. This module is only started when the Mini
-App is disabled, preventing the old Flask/FastAPI port collision.
-"""
-
+"""Lightweight stdlib HTTP health-check server for PaaS keep-alive (no Flask)."""
 from __future__ import annotations
 
-import logging
+import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
-from flask import Flask
 
-logger = logging.getLogger(__name__)
-app = Flask("quizbot-health")
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path in ("/", "/healthz"):
+            body = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
 
-
-@app.get("/")
-def home():
-    return {"status": "ok", "service": "quizbot"}
-
-
-@app.get("/health")
-def health():
-    return {"status": "healthy"}
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
 
 
 def keep_alive() -> Thread:
-    """Start the health endpoint once in a daemon thread."""
-    port = int(os.environ.get("PORT") or os.environ.get("MINI_APP_PORT", "8080"))
-    thread = Thread(
-        target=lambda: app.run(
-            host="0.0.0.0", port=port, use_reloader=False, threaded=True
-        ),
-        name="quizbot-health",
-        daemon=True,
-    )
+    port = int(os.environ.get("PORT", "8080"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
+    thread = Thread(target=server.serve_forever, name="keep_alive_http", daemon=True)
     thread.start()
-    logger.info("Health endpoint starting on 0.0.0.0:%s", port)
     return thread

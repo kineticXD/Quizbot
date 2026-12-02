@@ -13,12 +13,10 @@ from typing import Any
 
 from quizbot.database import close_db, init_db
 from quizbot.shared import config
+from quizbot.shared.json_logging import configure_logging
 from quizbot.shared.utils.http import close_session
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+configure_logging(config.LOG_FORMAT, level=logging.INFO)
 logger = logging.getLogger("launcher")
 
 for noisy in ("httpx", "httpcore", "apscheduler", "pymongo", "werkzeug"):
