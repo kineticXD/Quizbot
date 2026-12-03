@@ -1095,12 +1095,7 @@ async def _end_group_quiz(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, update: 
                     ctx, chat_id, congrats_html,
                     parse_mode=ParseMode.HTML, thread_id=thread_id,
                 )
-            if quiz_ref:
-                await safe_send_message(
-                    ctx, chat_id,
-                    f"📌 Saved results can be reopened with /leaderboard {escape(str(quiz_ref))}.",
-                    thread_id=thread_id,
-                )
+
 
         if user_summary and not s.get("leaderboard_persisted"):
             quiz_data_for_report = dict(quiz_data)
@@ -1194,11 +1189,11 @@ async def _record_attempt_and_report(
             if btn:
                 kb_buttons.append([btn])
 
-        reply_markup = InlineKeyboardMarkup(kb_buttons) if kb_buttons else None
-        await safe_send_message(
-            ctx, chat_id, "🎉 <b>Results saved to leaderboards!</b>",
-            parse_mode=ParseMode.HTML, reply_markup=reply_markup, thread_id=thread_id
-        )
+        if kb_buttons:
+            await safe_send_message(
+                ctx, chat_id, "📊 <b>Detailed quiz analytics are ready:</b>",
+                parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(kb_buttons), thread_id=thread_id
+            )
         return True
     except Exception as e:
         logger.error("_record_attempt_and_report error: %s", e, exc_info=True)
@@ -1229,13 +1224,34 @@ async def start_quiz_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         await handle_payment_deeplink(update, ctx, args[0][4:])
         return
     if not args:
+        if config.OWNER_ID and user.id != config.OWNER_ID:
+            dm_kb = InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton("📊 My Stats", callback_data="dmstats:stats"),
+                    InlineKeyboardButton("📝 My Mistakes", callback_data="dmstats:mistakes"),
+                ]
+            ])
+            await safe_send_message(
+                ctx,
+                chat.id,
+                f"🌸 <b>Welcome to Shikimori Quiz Studio™</b>\n\n"
+                f"Hi <b>{escape(user.first_name or 'there')}</b>! Check your personal quiz performance, "
+                f"overall accuracy, wrong answers, and saved mistakes below.\n\n"
+                f"• /mystats — overall score, wrong count &amp; accuracy\n"
+                f"• /mistakes — review questions you got wrong\n\n"
+                f"<i>Created by @NotSoErudite (Mukesh)™</i>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=dm_kb,
+            )
+            return
         from .admin import dashboard_keyboard
         await safe_send_message(
             ctx,
             chat.id,
-            "🌸 <b>Welcome to Shikimori!</b>\n\n"
+            "🌸 <b>Welcome to Shikimori Quiz Studio™!</b>\n\n"
             "I'm Shikimori, your quiz studio. Create and manage quizzes, publish permanent forwardable polls, and follow results from one place.\n\n"
-            "Choose an action below or use /help for the full command guide.",
+            "Choose an action below or use /help for the full command guide.\n\n"
+            "<i>Created by @NotSoErudite (Mukesh)™</i>",
             parse_mode=ParseMode.HTML,
             reply_markup=dashboard_keyboard(),
         )
@@ -1679,18 +1695,21 @@ async def mystats_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         stats = await AttemptRepository(db).get_user_stats(user.id)
         mistake_count = await MistakeRepository(db).count_for_user(user.id)
         text = (
-            f"📊 <b>Your Quiz Stats</b>\n\n"
-            f"• Total attempts: <b>{stats['total_attempts']}</b>\n"
-            f"• Completed quizzes: <b>{stats['completed_attempts']}</b>\n"
-            f"• Questions answered: <b>{stats['total_questions']}</b>\n"
-            f"• Average score: <b>{stats['avg_score']}</b>\n"
-            f"• Best score: <b>{stats['best_score']}</b>\n"
+            f"📊 <b>Personal Quiz Stats — {escape(user.first_name or 'Participant')}</b>\n\n"
+            f"• Quizzes attempted: <b>{stats['total_attempts']}</b> (Completed: <b>{stats['completed_attempts']}</b>)\n"
+            f"• Correct answers: <b>{stats['total_correct']}</b> ✅\n"
+            f"• Wrong answers: <b>{stats['total_wrong']}</b> ❌\n"
+            f"• Overall accuracy: <b>{stats['overall_accuracy']}%</b> 🎯\n"
+            f"• Average score: <b>{stats['avg_score']}</b> | Best: <b>{stats['best_score']}</b>\n"
             f"• Saved mistakes: <b>{mistake_count}</b>\n\n"
-            f"Use /mistakes to review your recent wrong answers."
+            f"Tap below or use /mistakes to review your wrong answers.\n"
+            f"<i>Shikimori Quiz Studio™ · Created by @NotSoErudite (Mukesh)™</i>"
         )
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("📝 Review My Mistakes", callback_data="dmstats:mistakes")]])
         await safe_send_message(
             ctx, message.chat_id, text,
             parse_mode=ParseMode.HTML,
+            reply_markup=kb,
             thread_id=_get_topic_thread_id(update),
         )
     except Exception as e:
@@ -1782,6 +1801,20 @@ async def poll_answer_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     await handle_pollquiz_poll_answer(poll_id, user_id, option_ids, current_time, user_name)
 
 
+
+
+async def dmstats_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+    action = (query.data or "").split(":", 1)[-1]
+    if action == "stats":
+        await mystats_command(update, ctx)
+    elif action == "mistakes":
+        await mistakes_command(update, ctx)
+
+
 def register(application: Application) -> None:
     application.add_handler(CommandHandler("start", start_quiz_command))
     application.add_handler(CommandHandler("skip", skip_command))
@@ -1795,4 +1828,5 @@ def register(application: Application) -> None:
     application.add_handler(CommandHandler("leaderboard", leaderboard_command))
     application.add_handler(CommandHandler("mystats", mystats_command))
     application.add_handler(CommandHandler("mistakes", mistakes_command))
+    application.add_handler(CallbackQueryHandler(dmstats_callback, pattern=r"^dmstats:"))
     application.add_handler(PollAnswerHandler(poll_answer_handler))

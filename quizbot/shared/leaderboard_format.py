@@ -108,7 +108,7 @@ def format_leaderboard_markdown(
 
     lines = [
         f"### 🏆 {heading}",
-        f"**Shikimori Quiz Studio**  ·  **{_markdown_cell(status)}**",
+        f"**Shikimori Quiz Studio™**  ·  **{_markdown_cell(status)}**",
         f"_{_markdown_cell(meta)}_",
         "",
         "| # | Name | ✅ | ❌ | Score | Time | Accuracy |",
@@ -127,6 +127,7 @@ def format_leaderboard_markdown(
     if len(values) > len(shown):
         lines.append("")
         lines.append(f"_Showing top {len(shown)} of {len(values)} participants._")
+    lines.extend(["", "<i>Bot created by @NotSoErudite (Mukesh)™</i>"])
     return "\n".join(lines)
 
 
@@ -141,7 +142,7 @@ def format_leaderboard_plain(
     """Readable fallback if the Telegram rich-message API is unavailable."""
     values = normalise_rows(rows)
     total = _as_int(total_questions)
-    lines = [f"🏆 {title}", f"Shikimori Quiz Studio · {status}", f"{total} questions · {len(values)} participants", ""]
+    lines = [f"🏆 {title}", f"Shikimori Quiz Studio™ · {status}", f"{total} questions · {len(values)} participants", ""]
     for rank, row in enumerate(values[: max(1, int(limit))], 1):
         acc = f"{row['accuracy']:.1f}%" if row["accuracy"] is not None else "—"
         lines.append(

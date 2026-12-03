@@ -603,6 +603,8 @@ class AttemptRepository:
                         }
                     },
                     "total_questions": {"$sum": "$current_question"},
+                    "total_correct": {"$sum": {"$ifNull": ["$correct", 0]}},
+                    "total_wrong": {"$sum": {"$ifNull": ["$wrong", 0]}},
                 }
             },
         ]
@@ -614,14 +616,24 @@ class AttemptRepository:
                 "best_score": 0,
                 "avg_score": 0.0,
                 "total_questions": 0,
+                "total_correct": 0,
+                "total_wrong": 0,
+                "overall_accuracy": 0.0,
             }
         row = rows[0]
+        total_correct = int(row.get("total_correct") or 0)
+        total_wrong = int(row.get("total_wrong") or 0)
+        attempted = total_correct + total_wrong
+        accuracy = round((total_correct / attempted) * 100.0, 1) if attempted > 0 else 0.0
         return {
             "total_attempts": int(row.get("total_attempts") or 0),
             "completed_attempts": int(row.get("completed_attempts") or 0),
             "best_score": round(float(row.get("best_score") or 0), 2),
             "avg_score": round(float(row.get("avg_score") or 0), 2),
             "total_questions": int(row.get("total_questions") or 0),
+            "total_correct": total_correct,
+            "total_wrong": total_wrong,
+            "overall_accuracy": accuracy,
         }
 
 class LeaderboardRepository:

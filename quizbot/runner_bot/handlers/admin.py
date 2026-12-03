@@ -22,7 +22,7 @@ WELCOME_TEXT = (
     "🌸 <b>Shikimori</b> — your quiz studio\n\n"
     "Hi! I'm Shikimori. I can help you create quizzes, publish permanent "
     "forwardable polls, manage your question library and track results.\n\n"
-    "Choose what you'd like to do below, or use /help to see every command."
+    "Choose what you'd like to do below, or use /help to see every command.\n\n<i>Created by @NotSoErudite (Mukesh)™</i>"
 )
 
 HELP_TEXT = (

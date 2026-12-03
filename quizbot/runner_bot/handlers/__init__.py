@@ -34,15 +34,39 @@ _MODULES = (
 )
 
 
+def _is_allowed_participant_dm(update: Update) -> bool:
+    """Allow participants in private DM to view their own /mystats, /mistakes,
+    and bare /start personal stats card without exposing owner/creator tools."""
+    chat = getattr(update, "effective_chat", None)
+    if not chat or getattr(chat, "type", None) != "private":
+        return False
+    cq = getattr(update, "callback_query", None)
+    if cq and str(getattr(cq, "data", "") or "").startswith("dmstats:"):
+        return True
+    msg = getattr(update, "effective_message", None)
+    text = (getattr(msg, "text", None) or "").strip()
+    if not text.startswith("/"):
+        return False
+    parts = text.split()
+    cmd = parts[0].split("@", 1)[0].lower()
+    if cmd in {"/mystats", "/mistakes"}:
+        return True
+    if cmd == "/start" and len(parts) == 1:
+        return True
+    return False
+
+
 async def _owner_only_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Drop all updates from non-owners when OWNER_ONLY=true, except poll_answer
-    updates so group participants can still have their quiz scores recorded."""
+    updates (group scoring) and personal DM stats/mistakes commands."""
     if not config.OWNER_ONLY or not config.OWNER_ID:
         return
     if update.poll_answer is not None:
         return
     user = update.effective_user
     if user and user.id != config.OWNER_ID:
+        if _is_allowed_participant_dm(update):
+            return
         raise ApplicationHandlerStop
 
 
