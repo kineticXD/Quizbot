@@ -45,6 +45,6 @@ async def _owner_only_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 def register(application: Application) -> None:
     """Register every handler module's commands/callbacks on `application`."""
-    application.add_handler(TypeHandler(Update, _owner_only_gate), group=-1)
+    application.add_handler(TypeHandler(Update, _owner_only_gate), group=-100)
     for module in _MODULES:
         module.register(application)
