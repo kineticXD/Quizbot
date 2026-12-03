@@ -29,7 +29,11 @@ from quizbot.database import (
     get_db,
 )
 from quizbot.shared import config
-from quizbot.shared.leaderboard_format import format_leaderboard_markdown, format_leaderboard_plain
+from quizbot.shared.leaderboard_format import (
+    format_leaderboard_markdown,
+    format_leaderboard_plain,
+    format_top3_congratulations_html,
+)
 from quizbot.shared.timers import clamp_quiz_timer, format_timer, validate_quiz_timer
 from quizbot.shared.html.quiz_report import render_quiz_html
 from quizbot.shared.mini_app_link import mini_app_web_app_button_ptb
@@ -1085,6 +1089,12 @@ async def _end_group_quiz(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, update: 
                 # False result means Telegram did not confirm any delivery.
                 raise RuntimeError("Telegram did not confirm delivery of the leaderboard")
             s["leaderboard_message_sent"] = True
+            congrats_html = format_top3_congratulations_html(user_summary, str(quiz_name))
+            if congrats_html:
+                await safe_send_message(
+                    ctx, chat_id, congrats_html,
+                    parse_mode=ParseMode.HTML, thread_id=thread_id,
+                )
             if quiz_ref:
                 await safe_send_message(
                     ctx, chat_id,
