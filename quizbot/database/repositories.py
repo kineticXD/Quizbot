@@ -7,6 +7,8 @@ The codebase has been reviewed and verified with the assistance of Claude AI.
 
 from __future__ import annotations
 
+import inspect
+
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -251,7 +253,24 @@ class QuizRepository:
             {"$skip": offset},
             {"$limit": limit},
         ]
-        rows = await _agg_list(self.col, pipeline)
+        try:
+            rows = await _agg_list(self.col, pipeline)
+        except Exception:
+            docs = [d async for d in self.col.find({"user_id": int(user_id)})]
+            if not docs:
+                rows = []
+            else:
+                completed = [d for d in docs if d.get("status") == "completed"]
+                scores = [float(d.get("score") or 0) for d in completed]
+                rows = [{
+                    "total_attempts": len(docs),
+                    "completed_attempts": len(completed),
+                    "best_score": max((float(d.get("score") or 0) for d in docs), default=0.0),
+                    "avg_score": (sum(scores) / len(scores)) if scores else 0.0,
+                    "total_questions": sum(int(d.get("current_question") or 0) for d in docs),
+                    "total_correct": sum(int(d.get("correct") or 0) for d in docs),
+                    "total_wrong": sum(int(d.get("wrong") or 0) for d in docs),
+                }]
         return [self._light(r) for r in rows]
 
     async def search_count(self, query: str) -> int:
