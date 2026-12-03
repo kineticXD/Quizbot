@@ -95,6 +95,7 @@ REQUIRED_SUB_CHANNEL: str | None = _env("REQUIRED_SUB_CHANNEL")
 # ---------------------------------------------------------------------------
 FREE_BOT: bool = _env_bool("FREE_BOT", False)
 OWNER_ONLY: bool = _env_bool("OWNER_ONLY", True)
+START_IMAGE: str | None = _env("START_IMAGE")
 
 # ---------------------------------------------------------------------------
 # Payments (Razorpay)

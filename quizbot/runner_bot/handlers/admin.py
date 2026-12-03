@@ -103,10 +103,20 @@ async def dashboard_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     action = (query.data or "").split(":", 1)[-1]
 
     if action == "home":
-        await query.edit_message_text(WELCOME_TEXT, parse_mode=ParseMode.HTML, reply_markup=dashboard_keyboard())
+        if query.message and getattr(query.message, "photo", None):
+            await query.edit_message_caption(caption=WELCOME_TEXT, parse_mode=ParseMode.HTML, reply_markup=dashboard_keyboard())
+        else:
+            await query.edit_message_text(WELCOME_TEXT, parse_mode=ParseMode.HTML, reply_markup=dashboard_keyboard())
         return
     if action == "help":
-        await query.edit_message_text(HELP_TEXT, parse_mode=ParseMode.HTML, reply_markup=dashboard_keyboard())
+        if query.message and getattr(query.message, "photo", None):
+            await query.message.reply_text(
+                HELP_TEXT,
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Shikimori home", callback_data="shk:home")]]),
+            )
+        else:
+            await query.edit_message_text(HELP_TEXT, parse_mode=ParseMode.HTML, reply_markup=dashboard_keyboard())
         return
 
     # Feature handlers are imported lazily to keep module registration acyclic.

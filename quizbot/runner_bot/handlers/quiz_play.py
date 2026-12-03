@@ -11,6 +11,7 @@ import asyncio
 import base64
 import logging
 import os
+from pathlib import Path
 from html import escape
 import tempfile
 import time
@@ -1209,6 +1210,53 @@ async def _record_attempt_and_report(
 # POLL ANSWER ROUTER & HANDLERS
 # ═══════════════════════════════════════════════════════════════════════════
 
+
+def _resolve_start_banner() -> str | Path | None:
+    custom = (getattr(config, "START_IMAGE", None) or "").strip()
+    if custom:
+        return custom
+    assets_dir = Path(__file__).resolve().parent.parent.parent / "shared" / "assets"
+    for fname in ("start_banner.jpg", "start_banner.jpeg", "start_banner.png"):
+        candidate = assets_dir / fname
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+async def _send_start_banner(
+    ctx: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    caption: str,
+    reply_markup: InlineKeyboardMarkup,
+) -> None:
+    banner = _resolve_start_banner()
+    if banner:
+        try:
+            if isinstance(banner, Path):
+                with open(banner, "rb") as img_f:
+                    await ctx.bot.send_photo(
+                        chat_id=chat_id,
+                        photo=img_f,
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=reply_markup,
+                    )
+            else:
+                await ctx.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=banner,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=reply_markup,
+                )
+            return
+        except Exception:
+            logger.warning("Failed to send /start banner image; falling back to text", exc_info=True)
+    await safe_send_message(
+        ctx, chat_id, caption, parse_mode=ParseMode.HTML, reply_markup=reply_markup
+    )
+
+
 async def start_quiz_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Launch the quiz setup wizard from a Telegram deep link: /start QUIZ_ID [skip]."""
     message = update.effective_message
@@ -1231,7 +1279,7 @@ async def start_quiz_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                     InlineKeyboardButton("📝 My Mistakes", callback_data="dmstats:mistakes"),
                 ]
             ])
-            await safe_send_message(
+            await _send_start_banner(
                 ctx,
                 chat.id,
                 f"🌸 <b>Welcome to Shikimori Quiz Studio™</b>\n\n"
@@ -1240,20 +1288,18 @@ async def start_quiz_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                 f"• /mystats — overall score, wrong count &amp; accuracy\n"
                 f"• /mistakes — review questions you got wrong\n\n"
                 f"<i>Created by @NotSoErudite (Mukesh)™</i>",
-                parse_mode=ParseMode.HTML,
-                reply_markup=dm_kb,
+                dm_kb,
             )
             return
         from .admin import dashboard_keyboard
-        await safe_send_message(
+        await _send_start_banner(
             ctx,
             chat.id,
             "🌸 <b>Welcome to Shikimori Quiz Studio™!</b>\n\n"
             "I'm Shikimori, your quiz studio. Create and manage quizzes, publish permanent forwardable polls, and follow results from one place.\n\n"
             "Choose an action below or use /help for the full command guide.\n\n"
             "<i>Created by @NotSoErudite (Mukesh)™</i>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=dashboard_keyboard(),
+            dashboard_keyboard(),
         )
         return
 
