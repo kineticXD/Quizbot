@@ -17,6 +17,16 @@ from quizbot.shared.crypto_keys import decrypt_secret, encrypt_secret
 from .db import Database
 
 
+
+async def _agg_list(col, pipeline: list[dict]) -> list[dict]:
+    """Run an aggregation pipeline on PyMongo AsyncCollection (which returns a
+    coroutine) or a Motor/mock cursor seamlessly."""
+    res = col.aggregate(pipeline)
+    if inspect.isawaitable(res):
+        res = await res
+    return [doc async for doc in res]
+
+
 def _now_iso() -> str:
     """Kept as a plain ISO-format string (not a native datetime) so every
     existing `datetime.strptime(row["...at"], "%Y-%m-%d %H:%M:%S")` call
@@ -241,7 +251,7 @@ class QuizRepository:
             {"$skip": offset},
             {"$limit": limit},
         ]
-        rows = [r async for r in self.col.aggregate(pipeline)]
+        rows = await _agg_list(self.col, pipeline)
         return [self._light(r) for r in rows]
 
     async def search_count(self, query: str) -> int:
@@ -269,7 +279,7 @@ class QuizRepository:
             },
             {"$count": "n"},
         ]
-        rows = [r async for r in self.col.aggregate(pipeline)]
+        rows = await _agg_list(self.col, pipeline)
         return rows[0]["n"] if rows else 0
 
     async def set_promo_for_creator(self, creator_id: int, promo_message: str) -> int:
@@ -608,7 +618,7 @@ class AttemptRepository:
                 }
             },
         ]
-        rows = [doc async for doc in self.col.aggregate(pipeline)]
+        rows = await _agg_list(self.col, pipeline)
         if not rows:
             return {
                 "total_attempts": 0,
@@ -707,7 +717,7 @@ class LeaderboardRepository:
             {"$skip": offset},
             {"$limit": limit},
         ]
-        rows = [r async for r in self.col.aggregate(pipeline)]
+        rows = await _agg_list(self.col, pipeline)
         return [_clean(r) for r in rows]
 
     async def user_rank(self, qid: str, user_id: int) -> Optional[dict]:
@@ -722,7 +732,7 @@ class LeaderboardRepository:
             {"$match": {"user_id": user_id}},
             {"$limit": 1},
         ]
-        rows = [r async for r in self.col.aggregate(pipeline)]
+        rows = await _agg_list(self.col, pipeline)
         return _clean(rows[0]) if rows else None
 
 
