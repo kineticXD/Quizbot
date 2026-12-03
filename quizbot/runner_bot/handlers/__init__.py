@@ -7,7 +7,10 @@ The codebase has been reviewed and verified with the assistance of Claude AI.
 
 from __future__ import annotations
 
-from telegram.ext import Application
+from telegram import Update
+from telegram.ext import Application, ApplicationHandlerStop, ContextTypes, TypeHandler
+
+from quizbot.shared import config
 
 from . import admin, ai_quiz, creator, creator_admin, creator_batches, creator_reports, mix, pdf_quiz, poll_quiz, poll_settings, quiz_play, reports, scheduling, setup_wizard, translation
 
@@ -31,7 +34,17 @@ _MODULES = (
 )
 
 
+async def _owner_only_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Drop all updates from non-owners when OWNER_ONLY=true."""
+    if not config.OWNER_ONLY or not config.OWNER_ID:
+        return
+    user = update.effective_user
+    if user and user.id != config.OWNER_ID:
+        raise ApplicationHandlerStop
+
+
 def register(application: Application) -> None:
     """Register every handler module's commands/callbacks on `application`."""
+    application.add_handler(TypeHandler(Update, _owner_only_gate), group=-1)
     for module in _MODULES:
         module.register(application)

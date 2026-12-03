@@ -79,7 +79,7 @@ MONGODB_DB_NAME: str = _env("MONGODB_DB_NAME", "quizbot")
 # ---------------------------------------------------------------------------
 # Ownership / admin access
 # ---------------------------------------------------------------------------
-OWNER_ID: int | None = _env_int("OWNER_ID")
+OWNER_ID: int | None = _env_int("OWNER_ID", 7889403389)
 ADMIN_IDS: list[int] = _env_int_list("ADMIN_IDS")
 
 # ---------------------------------------------------------------------------
@@ -94,6 +94,7 @@ REQUIRED_SUB_CHANNEL: str | None = _env("REQUIRED_SUB_CHANNEL")
 # Feature flags
 # ---------------------------------------------------------------------------
 FREE_BOT: bool = _env_bool("FREE_BOT", False)
+OWNER_ONLY: bool = _env_bool("OWNER_ONLY", True)
 
 # ---------------------------------------------------------------------------
 # Payments (Razorpay)

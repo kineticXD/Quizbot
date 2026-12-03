@@ -100,6 +100,8 @@ async def _authenticate(x_telegram_init_data: Optional[str]) -> tuple[int, str]:
         session = verify_init_data(x_telegram_init_data, token)
         if session:
             user = session.user
+            if getattr(config, 'OWNER_ONLY', False) and config.OWNER_ID and user.id != config.OWNER_ID:
+                raise HTTPException(status_code=403)
             name = user.first_name or user.username or str(user.id)
             if user.last_name:
                 name = f"{name} {user.last_name}"
