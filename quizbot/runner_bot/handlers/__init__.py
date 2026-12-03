@@ -35,8 +35,11 @@ _MODULES = (
 
 
 async def _owner_only_gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Drop all updates from non-owners when OWNER_ONLY=true."""
+    """Drop all updates from non-owners when OWNER_ONLY=true, except poll_answer
+    updates so group participants can still have their quiz scores recorded."""
     if not config.OWNER_ONLY or not config.OWNER_ID:
+        return
+    if update.poll_answer is not None:
         return
     user = update.effective_user
     if user and user.id != config.OWNER_ID:

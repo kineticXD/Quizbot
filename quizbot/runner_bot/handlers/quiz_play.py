@@ -1766,8 +1766,11 @@ async def poll_answer_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         return
 
     poll_id = answer.poll_id
-    user_id = answer.user.id
-    user_name = answer.user.full_name or "Aspirant"
+    voter = answer.user or answer.voter_chat
+    if not voter:
+        return
+    user_id = voter.id
+    user_name = getattr(voter, "full_name", None) or getattr(voter, "title", None) or "Aspirant"
     option_ids = list(answer.option_ids)
     current_time = time.time()
 
