@@ -74,15 +74,20 @@ def _process_txt(content: str, remove_words: list[str], out_questions: list[dict
         q_text = parsed["question"]
         opts = parsed["options"]
         exp = parsed.get("explanation")
+        ctx_text = parsed.get("context")
         if remove_words:
             q_text = filter_words(q_text, remove_words)
             opts = [filter_words(o, remove_words) for o in opts]
             if exp:
                 exp = filter_words(exp, remove_words)
+            if ctx_text:
+                ctx_text = filter_words(ctx_text, remove_words)
         q_text = strip_source_noise(q_text)
         opts = [strip_source_noise(o) for o in opts]
         if exp:
             exp = strip_source_noise(exp)
+        if ctx_text:
+            ctx_text = strip_source_noise(ctx_text)
 
         if not q_text or len(opts) < 2:
             continue
@@ -92,6 +97,7 @@ def _process_txt(content: str, remove_words: list[str], out_questions: list[dict
                 "question": q_text, "options": opts,
                 "correct_option_id": parsed["correct_option_id"],
                 "explanation": exp, "reply_text": reply_text, "file_id": file_id,
+                "context": ctx_text or None,
             }
         )
         processed += 1
@@ -157,11 +163,18 @@ def _process_json(raw: dict, remove_words: list[str], out_questions: list[dict])
             if reply_text:
                 reply_text = strip_source_noise(reply_text)
 
+            ctx_text = q.get("context") or q.get("caselet")
+            if ctx_text and remove_words:
+                ctx_text = filter_words(ctx_text, remove_words)
+            if ctx_text:
+                ctx_text = strip_source_noise(ctx_text)
+
             out_questions.append(
                 {
                     "question": question_text, "options": options,
                     "correct_option_id": correct_index, "explanation": explanation,
                     "reply_text": reply_text, "file_id": q.get("file_id"),
+                    "context": ctx_text or None,
                 }
             )
             processed += 1
