@@ -334,6 +334,30 @@ async def _private_section_start(chat_id: int, section: dict, skip: int = 0) -> 
         await send_private_question(chat_id, ctx, first)
 
 
+
+async def _maybe_send_caselet_context(
+    ctx: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    session: dict,
+    q: dict,
+    *,
+    thread_id: Optional[int] = None,
+) -> None:
+    """Send a question's shared CASELET / passage once when entering a new passage group."""
+    caselet_context = str(q.get("context") or "").strip()
+    if caselet_context and caselet_context != session.get("_last_caselet_context"):
+        await safe_send_long_message(
+            ctx,
+            chat_id,
+            "📖 CASELET / SHARED PASSAGE\n\n" + caselet_context,
+            thread_id=thread_id,
+        )
+        session["_last_caselet_context"] = caselet_context
+        await asyncio.sleep(0.6)
+    elif not caselet_context:
+        session["_last_caselet_context"] = None
+
+
 async def send_private_question(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, idx: int) -> None:
     try:
         s = session_mgr.get(chat_id)
@@ -373,6 +397,8 @@ async def send_private_question(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, id
         if target_lang and target_lang != "en":
             await safe_send_long_message(ctx, chat_id, f"📝 Original\n\n{original_q['question']}")
             await asyncio.sleep(0.5)
+
+        await _maybe_send_caselet_context(ctx, chat_id, s, q, thread_id=s.get("message_thread_id"))
 
         photo_msg_id = None
         if file_id:
@@ -829,6 +855,8 @@ async def _run_sectioned_quiz(
                     parse_mode=ParseMode.HTML, thread_id=thread_id,
                 )
                 await asyncio.sleep(0.5)
+
+            await _maybe_send_caselet_context(ctx, chat_id, s, q, thread_id=thread_id)
 
             photo_msg_id = None
             if file_id:
