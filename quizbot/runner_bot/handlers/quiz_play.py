@@ -1126,6 +1126,52 @@ async def _end_group_quiz(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, update: 
                 )
 
 
+        if (
+            user_summary
+            and quiz_data.get("mistakes_pdf", True)
+            and any(int(u.get("wrong", 0) or 0) > 0 for u in user_summary)
+            and not s.get("mistakes_pdf_sent")
+        ):
+            import tempfile
+            from ..pdf_reports import render_group_mistakes_pdf
+
+            safe_slug = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in str(quiz_name))[:40].strip("_") or "quiz"
+            pdf_path = Path(tempfile.gettempdir()) / f"{safe_slug}_mistakes_{chat_id}.pdf"
+            try:
+                loop = asyncio.get_running_loop()
+                ok = await loop.run_in_executor(
+                    None,
+                    render_group_mistakes_pdf,
+                    str(quiz_name),
+                    chat_title,
+                    questions,
+                    user_summary,
+                    polls,
+                    correct_mark,
+                    neg,
+                    str(pdf_path),
+                )
+                if ok and pdf_path.is_file():
+                    with open(pdf_path, "rb") as doc_fh:
+                        send_kwargs = {
+                            "chat_id": chat_id,
+                            "document": doc_fh,
+                            "filename": f"{safe_slug}_mistakes.pdf",
+                            "caption": f"📝 <b>Group Mistakes PDF</b> — {escape(str(quiz_name))}",
+                            "parse_mode": ParseMode.HTML,
+                        }
+                        if thread_id:
+                            send_kwargs["message_thread_id"] = thread_id
+                        await ctx.bot.send_document(**send_kwargs)
+                    s["mistakes_pdf_sent"] = True
+            except Exception as pdf_exc:
+                logger.warning("Could not send group mistakes PDF in chat=%s: %s", chat_id, pdf_exc)
+            finally:
+                try:
+                    pdf_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
         if user_summary and not s.get("leaderboard_persisted"):
             quiz_data_for_report = dict(quiz_data)
             quiz_data_for_report["questions"] = questions

@@ -8,6 +8,7 @@ The codebase has been reviewed and verified with the assistance of Claude AI.
 from __future__ import annotations
 
 import asyncio
+from html import escape
 import logging
 import random
 from typing import Any, Optional
@@ -30,6 +31,38 @@ _QUIZ_PREFS_DEFAULTS = {
     "correct_mark": 1.0, "neg_mark": 0.0,
     "shuffle_q": False, "shuffle_o": False, "shuffle_o_count": 0,
     "show_explanation": False, "anti_cheat": False, "timer_override": None,
+    "mistakes_pdf": True,
+}
+
+QUIZ_PRESETS = {
+    "upsc": {
+        "label": "📚 UPSC (+2 / -⅓ · 30s)",
+        "correct_mark": 2.0, "neg_mark": 0.6667,
+        "shuffle_q": True, "shuffle_o": True, "shuffle_o_count": 0,
+        "show_explanation": True, "anti_cheat": False, "timer_override": 30,
+        "mistakes_pdf": True,
+    },
+    "ssc": {
+        "label": "📝 SSC / Bank (+1 / -¼ · 20s)",
+        "correct_mark": 1.0, "neg_mark": 0.25,
+        "shuffle_q": True, "shuffle_o": True, "shuffle_o_count": 0,
+        "show_explanation": True, "anti_cheat": False, "timer_override": 20,
+        "mistakes_pdf": True,
+    },
+    "rapid": {
+        "label": "⚡ Rapid Fire (+1 · 15s)",
+        "correct_mark": 1.0, "neg_mark": 0.0,
+        "shuffle_q": True, "shuffle_o": True, "shuffle_o_count": 0,
+        "show_explanation": False, "anti_cheat": False, "timer_override": 15,
+        "mistakes_pdf": True,
+    },
+    "practice": {
+        "label": "🎯 Practice (+1 · 45s)",
+        "correct_mark": 1.0, "neg_mark": 0.0,
+        "shuffle_q": False, "shuffle_o": False, "shuffle_o_count": 0,
+        "show_explanation": True, "anti_cheat": False, "timer_override": 45,
+        "mistakes_pdf": True,
+    },
 }
 
 
@@ -41,7 +74,7 @@ async def _get_quiz_prefs(chat_id: int) -> dict:
         row = await repo.get(chat_id)
         is_default = row.get("updated_at") is None
         merged = {**_QUIZ_PREFS_DEFAULTS, **{k: row[k] for k in _QUIZ_PREFS_DEFAULTS if k in row}}
-        for bool_key in ("shuffle_q", "shuffle_o", "show_explanation", "anti_cheat"):
+        for bool_key in ("shuffle_q", "shuffle_o", "show_explanation", "anti_cheat", "mistakes_pdf"):
             merged[bool_key] = bool(merged[bool_key])
         merged["is_default"] = is_default
         return merged
@@ -75,24 +108,39 @@ async def _setup_edit(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str, k
 
 
 async def show_correct_mark_prompt(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
-    """Step 1: correct mark per question, with a Quick Start shortcut."""
+    """Entry prompt: 1-tap Presets + Quick Start, or Custom step-by-step setup."""
     prev = await _get_quiz_prefs(chat_id)
     has_saved = not prev.get("is_default", True)
-    qs_label = "⚡ Quick Start (your last settings)" if has_saved else "⚡ Quick Start (all defaults)"
-    qs_desc = "your last-used settings" if has_saved else "all defaults"
+    qs_label = "⚡ Quick Start (last settings)" if has_saved else "⚡ Quick Start (defaults)"
+    quiz_name = (pending_quiz_settings.get(chat_id, {}).get("quiz", {}) or {}).get("quiz_name", "Quiz")
 
     kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(str(n), callback_data=f"qs_cm_{chat_id}_{n}") for n in range(1, 6)],
-        [InlineKeyboardButton("⏭ Skip (default 1)", callback_data=f"qs_cm_{chat_id}_skip")],
         [InlineKeyboardButton(qs_label, callback_data=f"qs_qs_{chat_id}_go")],
+        [InlineKeyboardButton(QUIZ_PRESETS["upsc"]["label"], callback_data=f"qs_preset_{chat_id}_upsc")],
+        [InlineKeyboardButton(QUIZ_PRESETS["ssc"]["label"], callback_data=f"qs_preset_{chat_id}_ssc")],
+        [
+            InlineKeyboardButton(QUIZ_PRESETS["rapid"]["label"], callback_data=f"qs_preset_{chat_id}_rapid"),
+            InlineKeyboardButton(QUIZ_PRESETS["practice"]["label"], callback_data=f"qs_preset_{chat_id}_practice"),
+        ],
+        [InlineKeyboardButton("⚙️ Custom (Step-by-Step)", callback_data=f"qs_custom_{chat_id}_go")],
     ])
     msg = await safe_send_message(
         ctx, chat_id,
-        f"🎯 <b>Correct mark per question?</b>\n\nOr tap <b>⚡ Quick Start</b> to launch immediately with {qs_desc}.",
+        f"🚀 <b>Ready to launch:</b> <code>{escape(str(quiz_name))}</code>\n\n"
+        "Pick a <b>1-tap preset</b> below (Mistakes PDF is <b>✅ ON</b> automatically), "
+        "or choose <b>⚙️ Custom</b> to set options one by one.",
         parse_mode=ParseMode.HTML, reply_markup=kb,
     )
     if msg and chat_id in pending_quiz_settings:
         pending_quiz_settings[chat_id]["setup_msg_id"] = msg.message_id
+
+
+async def _show_custom_correct_mark_prompt(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(str(n), callback_data=f"qs_cm_{chat_id}_{n}") for n in range(1, 6)],
+        [InlineKeyboardButton("⏭ Skip (default 1)", callback_data=f"qs_cm_{chat_id}_skip")],
+    ])
+    await _setup_edit(ctx, chat_id, "🎯 <b>Correct mark per question?</b>", kb)
 
 
 async def _show_neg_mark_prompt(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, correct_mark: float) -> None:
@@ -345,10 +393,28 @@ async def quiz_setup_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         elif step == "sec":
             await _handle_sec_callback(query, ctx, chat_id, ps, parts)
 
+        elif step == "custom":
+            await _show_custom_correct_mark_prompt(ctx, chat_id)
+
+        elif step == "preset":
+            preset = QUIZ_PRESETS.get(value)
+            if not preset:
+                await query.answer("❌ Unknown preset", show_alert=True)
+                return
+            for key in ("correct_mark", "neg_mark", "shuffle_q", "shuffle_o", "shuffle_o_count", "show_explanation", "timer_override", "anti_cheat", "mistakes_pdf"):
+                ps[key] = preset[key]
+            await query.edit_message_text(
+                f"🚀 <b>Preset selected:</b> {preset['label']}\n📄 Group Mistakes PDF: <b>✅ ON</b>",
+                parse_mode=ParseMode.HTML,
+            )
+            await _launch_quiz_from_settings(chat_id, ctx, ps)
+            del pending_quiz_settings[chat_id]
+
         elif step == "qs":
             prev = await _get_quiz_prefs(chat_id)
-            for key in ("correct_mark", "neg_mark", "shuffle_q", "shuffle_o", "shuffle_o_count", "show_explanation", "timer_override", "anti_cheat"):
+            for key in ("correct_mark", "neg_mark", "shuffle_q", "shuffle_o", "shuffle_o_count", "show_explanation", "timer_override", "anti_cheat", "mistakes_pdf"):
                 ps[key] = prev[key]
+            ps["mistakes_pdf"] = True
             await query.edit_message_text("⚡ <b>Quick Start!</b> Launching with your last-used settings...", parse_mode=ParseMode.HTML)
             await _launch_quiz_from_settings(chat_id, ctx, ps)
             del pending_quiz_settings[chat_id]
@@ -487,6 +553,7 @@ async def _launch_quiz_from_settings(chat_id: int, ctx: ContextTypes.DEFAULT_TYP
         quiz["correct_mark"] = ps.get("correct_mark", 1)
         quiz["show_explanation"] = ps.get("show_explanation", False)
         quiz["anti_cheat"] = ps.get("anti_cheat", False)
+        quiz["mistakes_pdf"] = bool(ps.get("mistakes_pdf", True))
 
         tasks.spawn(
             _save_quiz_prefs(chat_id, {
@@ -494,6 +561,7 @@ async def _launch_quiz_from_settings(chat_id: int, ctx: ContextTypes.DEFAULT_TYP
                 "shuffle_q": quiz["shuffle"], "shuffle_o": quiz["shuffle_options"],
                 "shuffle_o_count": quiz["shuffle_options_count"], "show_explanation": quiz["show_explanation"],
                 "anti_cheat": quiz["anti_cheat"], "timer_override": ps.get("timer_override"),
+                "mistakes_pdf": quiz["mistakes_pdf"],
             }),
             name=f"save_quiz_prefs_{chat_id}",
         )
@@ -575,6 +643,7 @@ async def _send_start_card(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, quiz: d
     )
     if chat_type in ("group", "supergroup"):
         card += f"\n🛡 <b>Anti-Cheat:</b> {'✅ On' if quiz.get('anti_cheat') else '❌ Off'}"
+        card += f"\n📄 <b>Mistakes PDF:</b> {'✅ On (sent after quiz)' if quiz.get('mistakes_pdf', True) else '❌ Off'}"
     if has_multi:
         card += "\n🔢 <b>Multi-correct</b> questions included"
     if quiz.get("promo_message"):

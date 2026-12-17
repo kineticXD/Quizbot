@@ -614,3 +614,174 @@ def render_quiz_pdf(
     except Exception as e:
         logger.error("WeasyPrint PDF generation failed: %s", e, exc_info=True)
         return False
+
+
+def _format_option_choices(options: list[str], indices: list[int] | int | None) -> str:
+    if indices is None:
+        return "Not answered"
+    if isinstance(indices, int):
+        indices = [indices]
+    labels = []
+    for idx in indices:
+        try:
+            i = int(idx)
+        except (TypeError, ValueError):
+            continue
+        letter = chr(65 + i) if 0 <= i < 26 else str(i + 1)
+        if 0 <= i < len(options):
+            labels.append(f"{letter}) {options[i]}")
+        else:
+            labels.append(letter)
+    return ", ".join(labels) if labels else "Not answered"
+
+
+def collect_participant_mistakes(
+    questions: list[dict],
+    user_summary: list[dict],
+    polls: dict,
+) -> list[dict]:
+    """Build ordered per-participant mistake lists from a completed group quiz."""
+    from quizbot.runner_bot.quiz_utils import is_correct
+
+    report_rows: list[dict] = []
+    for rank, user in enumerate(user_summary, start=1):
+        answers = user.get("answers", {}) or {}
+        mistakes: list[dict] = []
+        seen_q: set[int] = set()
+        # Sort by question_index so mistakes appear in quiz order
+        ordered_items = []
+        for poll_id, ans in answers.items():
+            pinfo = polls.get(poll_id) or {}
+            q_idx = pinfo.get("question_index")
+            if q_idx is None:
+                continue
+            try:
+                qi = int(q_idx)
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= qi < len(questions)):
+                continue
+            ordered_items.append((qi, pinfo, ans))
+        ordered_items.sort(key=lambda item: item[0])
+
+        for qi, pinfo, ans in ordered_items:
+            if qi in seen_q:
+                continue
+            chosen_opts = ans.get("option", [])
+            correct_opts = pinfo.get("correct_option", [])
+            if is_correct(chosen_opts, correct_opts):
+                continue
+            seen_q.add(qi)
+            q = questions[qi]
+            options = [str(o) for o in (q.get("options") or [])]
+            mistakes.append({
+                "q_num": qi + 1,
+                "question": str(q.get("question") or ""),
+                "chosen": _format_option_choices(options, chosen_opts),
+                "correct": _format_option_choices(options, correct_opts),
+                "explanation": str(q.get("explanation") or "").strip(),
+            })
+
+        report_rows.append({
+            "rank": rank,
+            "user_id": user.get("user_id"),
+            "name": str(user.get("name") or "Aspirant"),
+            "score": user.get("score", 0),
+            "correct": int(user.get("correct", 0) or 0),
+            "wrong": int(user.get("wrong", 0) or 0),
+            "mistakes": mistakes,
+        })
+    return report_rows
+
+
+def render_group_mistakes_pdf(
+    quiz_name: str,
+    chat_title: str,
+    questions: list[dict],
+    user_summary: list[dict],
+    polls: dict,
+    correct_mark: float,
+    neg: float,
+    output_path: str,
+) -> bool:
+    """Render a group mistakes PDF covering all participants' wrong answers."""
+    try:
+        from weasyprint import HTML
+    except ImportError:
+        logger.error("WeasyPrint not installed; cannot generate group mistakes PDF")
+        return False
+
+    participant_rows = collect_participant_mistakes(questions, user_summary, polls)
+    total_mistakes = sum(len(row["mistakes"]) for row in participant_rows)
+    if not participant_rows or total_mistakes == 0:
+        return False
+
+    now_str = datetime.now().strftime("%d %b %Y, %I:%M %p")
+    sections_html: list[str] = []
+    for row in participant_rows:
+        name_html = _escape_html(row["name"])
+        score_str = f"{float(row['score']):g}"
+        header_html = (
+            f'<div class="p-header">'
+            f'<span class="p-name">#{row["rank"]} {name_html}</span>'
+            f'<span class="p-stats">Score: {score_str} &bull; ✅ {row["correct"]} &bull; ❌ {row["wrong"]}</span>'
+            f'</div>'
+        )
+        if not row["mistakes"]:
+            cards_html = '<div class="no-mistakes">🎉 All attempted questions answered correctly (0 mistakes)!</div>'
+        else:
+            card_parts = []
+            for m in row["mistakes"]:
+                exp_html = (
+                    f'<div class="m-exp">💡 <b>Explanation:</b> {_safe_html(m["explanation"])}</div>'
+                    if m["explanation"]
+                    else ""
+                )
+                card_parts.append(
+                    f'<div class="m-card">'
+                    f'<div class="m-q"><span class="m-badge">Q{m["q_num"]}</span> {_safe_html(m["question"])}</div>'
+                    f'<div class="m-wrong">❌ <b>Your Answer:</b> {_safe_html(m["chosen"], render_math=False)}</div>'
+                    f'<div class="m-right">✅ <b>Correct Answer:</b> {_safe_html(m["correct"], render_math=False)}</div>'
+                    f'{exp_html}'
+                    f'</div>'
+                )
+            cards_html = "".join(card_parts)
+        sections_html.append(f'<div class="p-block">{header_html}{cards_html}</div>')
+
+    mistakes_css = """
+    @page { size: A4; margin: 1.4cm 1.4cm 1.8cm 1.4cm;
+      @bottom-center { content: "Shikimori Quiz Studio™ • Page " counter(page); font-family: 'Noto Sans', sans-serif; font-size: 8.5pt; color: #64748b; } }
+    body { font-family: 'Noto Sans', 'Noto Sans Devanagari', sans-serif; color: #1e293b; font-size: 9.5pt; line-height: 1.45; }
+    .header { text-align: center; padding: 14px 18px; margin-bottom: 16px; background: linear-gradient(135deg, #1e3a8a, #4338ca); color: white; border-radius: 8px; }
+    .header h1 { margin: 0 0 6px 0; font-size: 16pt; }
+    .meta { font-size: 8.5pt; opacity: 0.92; }
+    .p-block { margin-bottom: 16px; }
+    .p-header { display: flex; justify-content: space-between; align-items: center; background: #e0e7ff; color: #1e3a8a; padding: 7px 12px; border-radius: 6px; font-weight: 700; margin-bottom: 8px; page-break-after: avoid; }
+    .p-stats { font-size: 8.5pt; font-weight: 600; color: #312e81; }
+    .no-mistakes { padding: 8px 12px; background: #ecfdf5; border-left: 3px solid #10b981; color: #065f46; border-radius: 4px; font-size: 9pt; }
+    .m-card { border: 1px solid #e2e8f0; border-left: 3px solid #ef4444; border-radius: 5px; padding: 8px 10px; margin-bottom: 8px; background: #ffffff; page-break-inside: avoid; break-inside: avoid; }
+    .m-q { font-weight: 600; margin-bottom: 5px; color: #0f172a; }
+    .m-badge { background: #1e3a8a; color: white; padding: 1px 6px; border-radius: 3px; font-size: 8pt; margin-right: 6px; }
+    .m-wrong { color: #b91c1c; background: #fef2f2; padding: 3px 6px; border-radius: 4px; margin-bottom: 3px; font-size: 8.8pt; }
+    .m-right { color: #15803d; background: #f0fdf4; padding: 3px 6px; border-radius: 4px; margin-bottom: 3px; font-size: 8.8pt; }
+    .m-exp { margin-top: 4px; padding: 5px 7px; background: #fffbeb; border-left: 2px solid #d97706; color: #78350f; font-size: 8.3pt; border-radius: 0 3px 3px 0; }
+    .footer { text-align: center; font-size: 7.5pt; color: #94a3b8; margin-top: 16px; border-top: 1px solid #e2e8f0; padding-top: 6px; }
+    """
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><style>{mistakes_css}</style></head>
+<body>
+<div class="header">
+  <h1>📝 Group Mistakes Report — {_escape_html(quiz_name or "Quiz")}</h1>
+  <div class="meta">📚 {_escape_html(chat_title)} &bull; 📅 {now_str} &bull; 👥 {len(participant_rows)} Participants &bull; ❌ {total_mistakes} Total Mistakes &bull; ✅ +{correct_mark:g} / -{neg:g}</div>
+</div>
+{"".join(sections_html)}
+<div class="footer">Shikimori Quiz Studio™ &bull; Created by @NotSoErudite (Mukesh)™</div>
+</body></html>"""
+
+    try:
+        HTML(string=html_content, base_url=".").write_pdf(output_path)
+        return True
+    except Exception as e:
+        logger.error("WeasyPrint group mistakes PDF failed: %s", e, exc_info=True)
+        return False
