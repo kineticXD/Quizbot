@@ -673,7 +673,7 @@ def collect_participant_mistakes(
                 continue
             seen_q.add(qi)
             q = questions[qi]
-            options = [str(o) for o in (q.get("options") or [])]
+            options = [str(o) for o in (pinfo.get("options") or q.get("options") or [])]
             mistakes.append({
                 "q_num": qi + 1,
                 "question": str(q.get("question") or ""),
@@ -694,6 +694,110 @@ def collect_participant_mistakes(
     return report_rows
 
 
+def _render_group_mistakes_fitz_fallback(
+    quiz_name: str,
+    chat_title: str,
+    participant_rows: list[dict],
+    correct_mark: float,
+    neg: float,
+    total_mistakes: int,
+    output_path: str,
+) -> bool:
+    """Pure PyMuPDF fallback renderer when WeasyPrint is unavailable or crashes."""
+    try:
+        import fitz
+    except ImportError:
+        logger.error("Neither WeasyPrint nor PyMuPDF is available for group mistakes PDF")
+        return False
+
+    now_str = datetime.now().strftime("%d %b %Y, %I:%M %p")
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)  # A4
+    margin_x = 40
+    max_w = 595 - 2 * margin_x
+    y = 48.0
+
+    def _new_page() -> None:
+        nonlocal page, y
+        page = doc.new_page(width=595, height=842)
+        y = 44.0
+
+    def _wrap_lines(text: str, fontsize: float) -> list[str]:
+        chars_per_line = max(40, int(max_w / (fontsize * 0.52)))
+        out: list[str] = []
+        for para in str(text or "").splitlines() or [""]:
+            words = para.split()
+            if not words:
+                out.append("")
+                continue
+            cur = words[0]
+            for w in words[1:]:
+                if len(cur) + 1 + len(w) <= chars_per_line:
+                    cur += " " + w
+                else:
+                    out.append(cur)
+                    cur = w
+            out.append(cur)
+        return out
+
+    def _draw_text(text: str, fontsize: float = 9.5, color: tuple = (0.12, 0.16, 0.23), bold: bool = False, indent: float = 0.0, space_after: float = 2.0) -> None:
+        nonlocal y
+        fontname = "hebo" if bold else "helv"
+        line_h = fontsize * 1.38
+        for line in _wrap_lines(text, fontsize):
+            if y + line_h > 800:
+                _new_page()
+            safe_line = line.encode("latin-1", errors="replace").decode("latin-1")
+            page.insert_text((margin_x + indent, y), safe_line, fontsize=fontsize, fontname=fontname, color=color)
+            y += line_h
+        y += space_after
+
+    # Header banner
+    page.draw_rect(fitz.Rect(margin_x, 30, 595 - margin_x, 82), color=None, fill=(0.12, 0.23, 0.54))
+    title_safe = f"Group Mistakes Report - {quiz_name or 'Quiz'}".encode("latin-1", errors="replace").decode("latin-1")
+    meta_safe = (
+        f"{chat_title} | {now_str} | {len(participant_rows)} Participants | {total_mistakes} Mistakes | +{correct_mark:g} / -{neg:g}"
+    ).encode("latin-1", errors="replace").decode("latin-1")
+    page.insert_text((margin_x + 12, 54), title_safe[:80], fontsize=13.5, fontname="hebo", color=(1, 1, 1))
+    page.insert_text((margin_x + 12, 71), meta_safe[:105], fontsize=8.5, fontname="helv", color=(0.9, 0.92, 1))
+    y = 100.0
+
+    for row in participant_rows:
+        if y > 745:
+            _new_page()
+        score_str = f"{float(row['score']):g}"
+        _draw_text(
+            f"#{row['rank']} {row['name']}  |  Score: {score_str}  |  Correct: {row['correct']}  |  Wrong: {row['wrong']}",
+            fontsize=11,
+            color=(0.12, 0.23, 0.54),
+            bold=True,
+            space_after=4,
+        )
+        if not row["mistakes"]:
+            _draw_text("All attempted questions answered correctly (0 mistakes)!", fontsize=9.5, color=(0.04, 0.45, 0.25), indent=8, space_after=8)
+            continue
+        for m in row["mistakes"]:
+            if y > 730:
+                _new_page()
+            _draw_text(f"Q{m['q_num']}: {m['question']}", fontsize=9.5, bold=True, indent=6, space_after=1.5)
+            _draw_text(f"Your Answer: {m['chosen']}", fontsize=9, color=(0.72, 0.11, 0.11), indent=14, space_after=1.0)
+            _draw_text(f"Correct Answer: {m['correct']}", fontsize=9, color=(0.08, 0.50, 0.24), indent=14, space_after=1.0)
+            if m["explanation"]:
+                _draw_text(f"Explanation: {m['explanation']}", fontsize=8.5, color=(0.47, 0.21, 0.06), indent=14, space_after=2.0)
+            y += 4.0
+        y += 6.0
+
+    _draw_text("Shikimori Quiz Studio | Created by @NotSoErudite (Mukesh)", fontsize=8, color=(0.55, 0.6, 0.67), space_after=0)
+    try:
+        doc.save(output_path, deflate=True)
+        return True
+    except Exception as exc:
+        logger.error("PyMuPDF fallback group mistakes PDF failed: %s", exc, exc_info=True)
+        return False
+    finally:
+        doc.close()
+
+
 def render_group_mistakes_pdf(
     quiz_name: str,
     chat_title: str,
@@ -704,13 +808,8 @@ def render_group_mistakes_pdf(
     neg: float,
     output_path: str,
 ) -> bool:
-    """Render a group mistakes PDF covering all participants' wrong answers."""
-    try:
-        from weasyprint import HTML
-    except ImportError:
-        logger.error("WeasyPrint not installed; cannot generate group mistakes PDF")
-        return False
-
+    """Render a group mistakes PDF covering all participants' wrong answers.
+    Tries WeasyPrint first, then falls back cleanly to PyMuPDF."""
     participant_rows = collect_participant_mistakes(questions, user_summary, polls)
     total_mistakes = sum(len(row["mistakes"]) for row in participant_rows)
     if not participant_rows or total_mistakes == 0:
@@ -780,8 +879,17 @@ def render_group_mistakes_pdf(
 </body></html>"""
 
     try:
+        from weasyprint import HTML
         HTML(string=html_content, base_url=".").write_pdf(output_path)
         return True
     except Exception as e:
-        logger.error("WeasyPrint group mistakes PDF failed: %s", e, exc_info=True)
-        return False
+        logger.warning("WeasyPrint group mistakes PDF failed (%s); falling back to PyMuPDF", e)
+        return _render_group_mistakes_fitz_fallback(
+            quiz_name,
+            chat_title,
+            participant_rows,
+            correct_mark,
+            neg,
+            total_mistakes,
+            output_path,
+        )

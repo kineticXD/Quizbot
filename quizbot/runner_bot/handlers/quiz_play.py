@@ -468,6 +468,7 @@ async def send_private_question(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, id
             s["current_index"] = idx
             s["polls"][poll_msg.poll.id] = {
                 "correct_option": correct_ids, "sent_time": time.time(), "question_index": idx,
+                "options": list(poll_opts),
             }
             await session_mgr.update(chat_id, s)
             tasks.spawn(_private_timeout(chat_id, poll_msg.poll.id, timer), name=f"quiz_{chat_id}_pvt_timeout")
@@ -925,6 +926,7 @@ async def _run_sectioned_quiz(
                 s["waiting_for_answer"] = True
                 s["polls"][poll_msg.poll.id] = {
                     "correct_option": correct_ids, "sent_time": time.time(), "question_index": q_idx,
+                    "options": list(poll_opts),
                 }
                 await session_mgr.update(chat_id, s)
                 if skip_event is not None:
@@ -1164,8 +1166,21 @@ async def _end_group_quiz(chat_id: int, ctx: ContextTypes.DEFAULT_TYPE, update: 
                             send_kwargs["message_thread_id"] = thread_id
                         await ctx.bot.send_document(**send_kwargs)
                     s["mistakes_pdf_sent"] = True
+                else:
+                    logger.warning("Group mistakes PDF renderer returned False in chat=%s", chat_id)
+                    await safe_send_message(
+                        ctx, chat_id,
+                        "⚠️ Could not generate the Group Mistakes PDF (PDF engine unavailable in container). Check bot logs.",
+                        thread_id=thread_id,
+                    )
             except Exception as pdf_exc:
-                logger.warning("Could not send group mistakes PDF in chat=%s: %s", chat_id, pdf_exc)
+                logger.warning("Could not send group mistakes PDF in chat=%s: %s", chat_id, pdf_exc, exc_info=True)
+                await safe_send_message(
+                    ctx, chat_id,
+                    f"⚠️ Could not send Group Mistakes PDF: {escape(str(pdf_exc)[:180])}",
+                    parse_mode=ParseMode.HTML,
+                    thread_id=thread_id,
+                )
             finally:
                 try:
                     pdf_path.unlink(missing_ok=True)
